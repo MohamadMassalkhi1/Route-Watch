@@ -3,3 +3,12 @@
 .env
 .env.*
 route-watch-firebase-adminsdk-*.json
+
+# Dependencies & OS junk (install with npm, never commit)
+node_modules/
+.DS_Store
+**/.DS_Store
+
+# Firebase / service account keys
+*-firebase-adminsdk-*.json
+serviceAccount*.json

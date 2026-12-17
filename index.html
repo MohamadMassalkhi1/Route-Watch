@@ -557,7 +557,7 @@ function subscribeRealtimeFirestore() {
     // Detect newly added docs for the toast notification
     incoming.forEach(issue => {
       if (!existingIds.has(issue.id)) {
-        showToast('🆕 ' + (lang === 'fr' ? 'Nouveau signalement' : 'New report') + ': ' + issue.addr, '');
+        showToast('🆕 ' + (lang === 'fr' ? 'Nouveau signalement' : 'New report') + ': ' + unescapeHtml(issue.addr), '');
       }
     });
 
@@ -648,6 +648,19 @@ async function fetchIssues(limit = 500) {
 });
 }
 
+// Turn untrusted text into safe HTML text (& < > " ' become entities).
+function escapeHtml(v) {
+  return String(v == null ? '' : v)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+// Reverse of escapeHtml, for places that use textContent (e.g. toasts).
+function unescapeHtml(v) {
+  return String(v == null ? '' : v)
+    .replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&gt;/g, '>')
+    .replace(/&lt;/g, '<').replace(/&amp;/g, '&');
+}
+
 function dbRowToIssue(row) {
   let createdDate = new Date();
   try {
@@ -663,20 +676,26 @@ function dbRowToIssue(row) {
   } catch (e) { createdDate = new Date(); }
 
   const daysAgo = Math.max(0, Math.floor((Date.now() - createdDate.getTime()) / 86400000));
-  const id = row.id != null ? String(row.id) : String(Date.now());
+  // SECURITY: everything below comes from a public database, so treat it as
+  // untrusted. IDs must be digits (they're placed inside onclick=""), enum
+  // fields must be known values, numbers must be numbers, and free text is
+  // HTML-escaped before it can ever reach innerHTML.
+  const rawId = row.id != null ? String(row.id) : String(Date.now());
+  const id = /^\d{1,20}$/.test(rawId) ? rawId : String(Date.now());
+  const num = (v, d) => (typeof v === 'number' && isFinite(v)) ? v : d;
   return {
     id,
-    type: row.type || 'other',
-    sev: row.severity || 'medium',
-    city: row.city || 'Ottawa',
-    lat: row.lat,
-    lng: row.lng,
-    addr: row.addr || '',
-    desc: row.description || '',
-    ward: row.ward || null,        // ← THIS WAS MISSING
-    votes: row.votes || 0,
-    resolved: row.resolved || false,
-    resolveVotes: row.resolve_votes || 0,
+    type: Object.prototype.hasOwnProperty.call(TYPE_META, row.type) ? row.type : 'other',
+    sev: ['critical','high','medium','low'].includes(row.severity) ? row.severity : 'medium',
+    city: ['Ottawa','Gatineau'].includes(row.city) ? row.city : 'Ottawa',
+    lat: num(row.lat, null),
+    lng: num(row.lng, null),
+    addr: escapeHtml(String(row.addr || '').slice(0, 300)),
+    desc: escapeHtml(String(row.description || '').slice(0, 2000)),
+    ward: row.ward ? escapeHtml(String(row.ward).slice(0, 100)) : null,
+    votes: Math.max(0, Math.floor(num(row.votes, 0))),
+    resolved: row.resolved === true,
+    resolveVotes: Math.max(0, Math.floor(num(row.resolve_votes, 0))),
     daysAgo,
     createdAt: createdDate.toISOString(),
   };
@@ -1519,7 +1538,16 @@ function fallbackAnalysis(type, sev, city) {
   return map[type] || map.other;
 }
 
-function renderAiResult(data) {
+function renderAiResult(raw) {
+  // SECURITY: the AI's answer is influenced by user-typed text, so never trust it as HTML.
+  raw = raw || {};
+  const data = {
+    analysis: escapeHtml(raw.analysis),
+    urgency: escapeHtml(raw.urgency),
+    department: escapeHtml(raw.department),
+    tags: Array.isArray(raw.tags) ? raw.tags.slice(0, 6).map(escapeHtml) : [],
+    riskScore: Math.max(0, Math.min(100, Math.round(Number(raw.riskScore) || 0))),
+  };
   const riskColor = data.riskScore>=75?'var(--accent2)':data.riskScore>=50?'var(--accent)':'var(--accent3)';
   const tagCols = [['rgba(91,141,238,.2)','var(--accent4)'],['rgba(76,175,140,.2)','var(--accent3)'],['rgba(245,200,66,.2)','var(--accent)']];
   const circ = 2*Math.PI*24;
@@ -1575,7 +1603,7 @@ Date: ${new Date().toLocaleDateString(lang==='fr'?'fr-CA':'en-CA')}`;
 
 function exportCSV() {
   const rows = [['ID','Type','Severity','City','Address','Description','Votes','Resolve Votes','Resolved','Created']];
-  issues.forEach(i=>rows.push([i.id,i.type,i.sev,i.city,`"${i.addr}"`,`"${i.desc}"`,i.votes,i.resolveVotes||0,i.resolved,i.createdAt||'']));
+  issues.forEach(i=>rows.push([i.id,i.type,i.sev,i.city,csvCell(unescapeHtml(i.addr)),csvCell(unescapeHtml(i.desc)),i.votes,i.resolveVotes||0,i.resolved,i.createdAt||'']));
   downloadFile('routewatch-ottawa.csv','text/csv',rows.map(r=>r.join(',')).join('\n'));
   showToast('📄 CSV downloaded!','success');
 }
@@ -1618,6 +1646,13 @@ document.querySelectorAll('.modal-overlay').forEach(o =>
 );
 
 let toastTimer;
+// Quote a CSV cell safely; prefix ' so Excel/Sheets won't run =, +, -, @ formulas.
+function csvCell(v) {
+  let s = String(v == null ? '' : v);
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+  return '"' + s.replace(/"/g, '""') + '"';
+}
+
 function showToast(msg, type) {
   const el = document.getElementById('toast');
   el.textContent = msg;
