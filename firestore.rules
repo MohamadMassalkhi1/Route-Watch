@@ -1,0 +1,67 @@
+rules_version = '2';
+
+// Route-Watch Firestore security rules.
+// The web page talks to Firestore directly, so these rules are the ONLY thing
+// stopping a visitor from editing or deleting other people's reports.
+// Deploy: Firebase console -> Firestore Database -> Rules -> paste -> Publish
+//     or: firebase deploy --only firestore:rules
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    match /issues/{issueId} {
+      // Public map: anyone can read reports.
+      allow read: if true;
+
+      // Anyone can file a NEW report, but only with the expected fields,
+      // sane values, and zeroed counters.
+      allow create: if isValidNewIssue(issueId);
+
+      // Nobody can rewrite a report. The only allowed changes are
+      // "+1 confirm vote" or "+1 resolve vote".
+      allow update: if isPlusOneVote() || isPlusOneResolveVote();
+
+      // Nobody can delete from the browser (use the Firebase console / admin SDK).
+      allow delete: if false;
+    }
+
+    // Everything else is closed.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidNewIssue(issueId) {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['id','type','severity','city','lat','lng','addr',
+                               'description','ward','votes','resolved',
+                               'resolve_votes','created_at'])
+        && d.keys().hasAll(['id','type','severity','city','lat','lng','addr',
+                            'votes','resolved','resolve_votes','created_at'])
+        && d.id is string && d.id == issueId && issueId.matches('^[0-9]{1,20}$')
+        && d.type in ['pothole','crack','flooding','signage','sidewalk','other']
+        && d.severity in ['critical','high','medium','low']
+        && d.city in ['Ottawa','Gatineau']
+        && d.lat is number && d.lat > 44.5 && d.lat < 46.5
+        && d.lng is number && d.lng > -77.5 && d.lng < -74.5
+        && d.addr is string && d.addr.size() > 0 && d.addr.size() <= 300
+        && (!('description' in d) || (d.description is string && d.description.size() <= 2000))
+        && (!('ward' in d) || d.ward == null || (d.ward is string && d.ward.size() <= 100))
+        && d.votes == 0 && d.resolve_votes == 0 && d.resolved == false
+        && d.created_at is string && d.created_at.size() <= 40;
+    }
+
+    function isPlusOneVote() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['votes'])
+        && request.resource.data.votes == resource.data.get('votes', 0) + 1;
+    }
+
+    // resolve_votes goes up by exactly 1; "resolved" may flip to true only
+    // once the count reaches the threshold (50, same as RESOLVE_THRESHOLD).
+    function isPlusOneResolveVote() {
+      let next = request.resource.data.resolve_votes;
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return changed.hasOnly(['resolve_votes','resolved'])
+        && next == resource.data.get('resolve_votes', 0) + 1
+        && (!('resolved' in changed) || (request.resource.data.resolved == true && next >= 50));
+    }
+  }
+}
