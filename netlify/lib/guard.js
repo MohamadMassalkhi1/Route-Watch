@@ -11,6 +11,15 @@
 // Netlify starts a new instance. It stops casual abuse; for a hard ceiling also
 // set a monthly spend limit in the Anthropic Console.
 
+// The live site, plus Netlify deploy previews / branch deploys of THIS site
+// (e.g. https://deploy-preview-3--route-watch.netlify.app). Only Netlify can
+// serve those subdomains, so they are safe to allow.
+const OWN_SITE = /^https:\/\/([a-z0-9-]+--)?route-watch\.netlify\.app$/;
+
+function isAllowed(origin) {
+  return OWN_SITE.test(origin) || allowedOrigins().has(origin);
+}
+
 function allowedOrigins() {
   const list = [process.env.URL, process.env.DEPLOY_PRIME_URL, process.env.DEPLOY_URL]
     .concat((process.env.ALLOWED_ORIGINS || '').split(','))
@@ -27,7 +36,7 @@ function corsHeaders(origin) {
     'Access-Control-Allow-Headers': 'Content-Type',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   };
-  if (origin && allowedOrigins().has(origin)) headers['Access-Control-Allow-Origin'] = origin;
+  if (origin && isAllowed(origin)) headers['Access-Control-Allow-Origin'] = origin;
   return headers;
 }
 
@@ -35,9 +44,9 @@ function corsHeaders(origin) {
 function checkOrigin(event) {
   const origin = (event.headers.origin || event.headers.Origin || '').replace(/\/+$/, '');
   const referer = event.headers.referer || event.headers.Referer || '';
-  const allowed = allowedOrigins();
-  const ok = (origin && allowed.has(origin)) ||
-             (!origin && [...allowed].some(a => referer.startsWith(a + '/')));
+  let refOrigin = '';
+  try { refOrigin = new URL(referer).origin; } catch {}
+  const ok = origin ? isAllowed(origin) : (!!refOrigin && isAllowed(refOrigin));
   if (!ok) {
     return { statusCode: 403, headers: corsHeaders(null), body: JSON.stringify({ error: 'forbidden' }) };
   }
